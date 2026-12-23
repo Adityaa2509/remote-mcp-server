@@ -2,7 +2,10 @@ from fastmcp import FastMCP
 import os
 import sqlite3
 
-DB_PATH = os.path.join(os.path.dirname(__file__),"expense.db")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Use a writable directory on the remote server
+DB_PATH = os.getenv("DB_PATH", "/tmp/expense.db")
 CATEGORIES_PATH = os.path.join(os.path.dirname(__file__),"categories.json")
 
 mcp = FastMCP("ExpenseTracker")
