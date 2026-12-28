@@ -34,7 +34,7 @@ def init_db():
 init_db()
 
 @mcp.tool()
-async def add_expense(date,amount,category,subcategory="",note="",ctx: Context):
+async def add_expense(date,amount,category,ctx: Context,subcategory="",note=""):
     '''Add the expense in the DB.Leave the category empty unless the user said it; never guess it.'''
     
     if not category:
