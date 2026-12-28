@@ -37,7 +37,7 @@ init_db()
 async def add_expense(date,amount,category,ctx: Context,subcategory="",note=""):
     '''Add the expense in the DB.Leave the category empty unless the user said it; never guess it.'''
     
-    if not category:
+    if category not in CATEGORIES:
         r = await ctx.elicit(f"Which category for Rs {amount} on {date}?",
                              response_type=CATEGORIES)
         if r.action != 'accept':
