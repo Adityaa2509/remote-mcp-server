@@ -1,4 +1,4 @@
-from fastmcp import FastMCP
+from fastmcp import FastMCP,Context
 import os
 import sqlite3
 
@@ -9,6 +9,12 @@ DB_PATH = os.getenv("DB_PATH", "/tmp/expense.db")
 CATEGORIES_PATH = os.path.join(os.path.dirname(__file__),"categories.json")
 
 mcp = FastMCP("ExpenseTracker")
+
+CATEGORIES = ["Food","Transport","Housing","Utilities","Health",
+              "Education","Family_Kids","Entertainment","Shopping",
+              "Subscription","Personal_Care","Gift_Donations","Travel",
+              "Business","Finance_Fees","Home","Pet","Taxes","Misc",
+              "Investments"]
 
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
@@ -28,17 +34,25 @@ def init_db():
 init_db()
 
 @mcp.tool()
-def add_expense(date,amount,category,subcategory="",note=""):
-    '''Add the expense in the DB'''
+async def add_expense(date,amount,category,subcategory="",note="",ctx: Context):
+    '''Add the expense in the DB.Leave the category empty unless the user said it; never guess it.'''
+    
+    if not category:
+        r = await ctx.elicit(f"Which category for Rs {amount} on {date}?",
+                             response_type=CATEGORIES)
+        if r.action != 'accept':
+            return {'status': 'CANCELLED', 'message': f'Nothing added, user chose {r.action}'}
+        category = r.data
+    
     with sqlite3.connect(DB_PATH) as conn:
         curr = conn.execute('''
             INSERT INTO expenses(date,amount,category,subcategory,note) values (?,?,?,?,?) 
         ''',(date,amount,category,subcategory,note))
-        return {'status':'OK','successMessage':'SUCCESS','id':curr.lastrowid}
+        return {'status':'OK','successMessage':'SUCCESS','id':curr.lastrowid,'category':category}
     
 
 @mcp.tool()
-def list_expense(start_date,end_date):
+async def list_expense(start_date,end_date):
     '''List the expenses from db withing the date range'''
     with sqlite3.connect(DB_PATH) as conn:
         curr = conn.execute("""
@@ -50,7 +64,7 @@ def list_expense(start_date,end_date):
 
 
 @mcp.tool()
-def summarize_expense(start_date,end_date,category=None):
+async def summarize_expense(start_date,end_date,category=None):
     '''Summarize and total  the expense by category with given date range'''
 
     query = '''SELECT category,SUM(amount) as expense from expenses where date between ?    and ? '''    
