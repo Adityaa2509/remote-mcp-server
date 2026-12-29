@@ -1,96 +1,130 @@
-from fastmcp import FastMCP,Context
+import psycopg
+from psycopg.rows import dict_row
+from fastmcp import FastMCP
+from fastmcp.server.auth import AuthContext
+from fastmcp.server.auth.providers.auth0 import Auth0Provider
+from fastmcp.server.dependencies import get_access_token
+from dotenv import load_dotenv
+import asyncio
 import os
-import sqlite3
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv()
 
-# Use a writable directory on the remote server
-DB_PATH = os.getenv("DB_PATH", "/tmp/expense.db")
-CATEGORIES_PATH = os.path.join(os.path.dirname(__file__),"categories.json")
+DATABASE_URL = os.environ["DATABASE_URL"]
 
-mcp = FastMCP("ExpenseTracker")
-
-CATEGORIES = ["Food","Transport","Housing","Utilities","Health",
-              "Education","Family_Kids","Entertainment","Shopping",
-              "Subscription","Personal_Care","Gift_Donations","Travel",
-              "Business","Finance_Fees","Home","Pet","Taxes","Misc",
+CATEGORIES = ["Food", "Transport", "Housing", "Utilities", "Health",
+              "Education", "Family_Kids", "Entertainment", "Shopping",
+              "Subscription", "Personal_Care", "Gift_Donations", "Travel",
+              "Business", "Finance_Fees", "Home", "Pet", "Taxes", "Misc",
               "Investments"]
 
-def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
+
+auth = Auth0Provider(
+    config_url=os.environ['AUTH0_CONFIG_URL'],
+    client_id=os.environ['AUTH0_CLIENT_ID'],
+    client_secret=os.environ['AUTH0_CLIENT_SECRET'],
+    audience=os.environ['AUTH0_AUDIENCE'],
+    base_url=os.environ['BASE_URL']
+)
+
+mcp = FastMCP('ExpenseTrackerMCP',auth=auth)
+
+
+async def init_db():
+    async with await psycopg.AsyncConnection.connect(DATABASE_URL) as conn:
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS expenses(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            date TEXT NOT NULL, 
-            amount REAL NOT NULL,
-            category TEXT NOT NULL,
-            subcategory TEXT DEFAULT '',
-            note TEXT DEFAULT ''
+            id           SERIAL PRIMARY KEY,
+            owner_id     TEXT NOT NULL,
+            date         DATE NOT NULL,
+            amount       NUMERIC(12,2) NOT NULL,
+            category     TEXT NOT NULL,
+            subcategory  TEXT NOT NULL DEFAULT '',
+            note         TEXT NOT NULL DEFAULT ''
             )
-        """
-        )
+        """)
 
 
-init_db()
 
-@mcp.tool()
-async def add_expense(date,amount,category,ctx: Context,subcategory="",note=""):
-    '''Add the expense in the DB.Leave the category empty unless the user said it; never guess it.'''
+async def runQuery(sql: str,param: tuple =())->list[dict]:
+    async with await psycopg.AsyncConnection.connect(DATABASE_URL,row_factory=dict_row) as conn:
+        curr = await conn.execute(sql,param)
+        rows = await curr.fetchall()
+        return [dict(row) for row in rows]
+
+def current_user()->str:
+    return get_access_token().claims["sub"]
+
+def has_permission(permission: str)->bool:
+    token = get_access_token()
+    return token is not None and permission in token.claims.get("permissions",[]) 
+
+def need(permission:str):
+    def check(ctx: AuthContext)->bool:
+        return ctx.token is not None and permission in ctx.token.claims.get("permissions",[])
+    return check
+
+@mcp.tool(auth=need('expenses:write'))
+async def add_expense(amount: float,date: str,category: str="",subcategory: str="",note: str=""):
+    """" Add an expense.Leave category blank unless the user said it;don't guess it."""
+    category = category.strip()
+    if not category or category not in CATEGORIES:
+        return {
+            'STATUS':"NEED CATEGORY",
+            "message": "Nothing added. Ask the user to Add category from these",
+            'catgory':CATEGORIES
+        }
+
+    row = await runQuery('INSERT INTO expenses (owner_id,date,amount,category,subcategory,note)' 'VALUES (%s,%s,%s,%s,%s,%s) RETURNING Id',(current_user(),date,amount,category,subcategory,note))
+
+    return {'status':'SUCCESS','message':'Expense added succesfully','id':row[0]["id"]}
+
+
+@mcp.tool(auth=need('expenses:read'))
+async def list_expenses(start_date: str,end_date: str)->list[dict]:
+    """List two expense between two date range YYYY-MM--DD"""
+
+    rows = await runQuery('Select id,date::text,amount::text,category,subcategory,note     from expenses'' where owner_id = %s and date between %s and %s ORDER BY date,id',       (current_user(),start_date,end_date))
     
-    if category not in CATEGORIES:
-        r = await ctx.elicit(f"Which category for Rs {amount} on {date}?",
-                             response_type=CATEGORIES)
-        if r.action != 'accept':
-            return {'status': 'CANCELLED', 'message': f'Nothing added, user chose {r.action}'}
-        category = r.data
-    
-    with sqlite3.connect(DB_PATH) as conn:
-        curr = conn.execute('''
-            INSERT INTO expenses(date,amount,category,subcategory,note) values (?,?,?,?,?) 
-        ''',(date,amount,category,subcategory,note))
-        return {'status':'OK','successMessage':'SUCCESS','id':curr.lastrowid,'category':category}
-    
-
-@mcp.tool()
-async def list_expense(start_date,end_date):
-    '''List the expenses from db withing the date range'''
-    with sqlite3.connect(DB_PATH) as conn:
-        curr = conn.execute("""
-            SELECT id,date,amount,category,subcategory,note from expenses where date between ? and ? order by id ASC
-        """,(start_date,end_date))
-        cols = [d[0] for d in curr.description]
-        result =  [dict(zip(cols,r)) for r in curr.fetchall()]
-        return {'status':'OK','successMessage':'SUCCESS','result':result}
+    return rows
 
 
-@mcp.tool()
-async def summarize_expense(start_date,end_date,category=None):
-    '''Summarize and total  the expense by category with given date range'''
 
-    query = '''SELECT category,SUM(amount) as expense from expenses where date between ?    and ? '''    
-    params = [start_date,end_date]
+@mcp.tool(auth=need('expenses:read'))
+async def summarize_expense(start_date: str,end_date: str,category: str='')->list[dict]:
+    """Summarize all the expenses between two dates by category"""
+    query = 'Select category,SUM(amount)::text as total_amount from expenses where date between %s and %s and owner_id = %s'
+    params = [start_date,end_date,current_user()]
+
     if category:
-        query += '''AND category = ? '''
+        query += ' and category =%s'
         params.append(category)
 
-    query += '''GROUP BY category ORDER BY category asc ''' 
+    query += ' group by category order by category'    
 
-    with sqlite3.connect(DB_PATH) as conn:
-        curr = conn.execute(query,params)
-        cols = [d[0] for d in curr.description]
-        result = [dict(zip(cols,r)) for r in curr.fetchall()]
-        return {'status':'OK','successMessage':'SUCCESS','result':result}
+    rows = await runQuery(query,tuple(params))
+    return rows
 
+@mcp.tool(auth=need('expenses:delete'))
+async def delete_expense(id: str)->dict:
+    'Delete the expenses by id by owner or Admin'
+    deleted_row = await runQuery('DELETE FROM expenses WHERE Id = %s and (owner_id=%s or %s) RETURNING Id',(id,current_user(),has_permission('expenses:admin')))
 
-@mcp.resource("expense://categories",mime_type='application/json')
-def categories():
-    with open(CATEGORIES_PATH,"r",encoding="utf-8") as f:
-        return f.read()
+    if not deleted_row:
+        return {'STATUS':'FAIL','message':'No such record found that you can delete'}
 
+    return {'STATUS':'SUCCESS','message':'Deletion Successful','deleted_row':deleted_row[0]["id"]}
 
+@mcp.tool(auth=need('expenses:admin'))
+async def list_all_expenses(start_date: str,end_date: str)->list[dict]:
+    'List all expenses regardless of ownwer id to ADMIN only'
+    rows = await runQuery('SELECT id,amount::text,note,subcategory,category,date::text FROM expenses WHERE date BETWEEN %s AND %s order by date,id',(start_date,end_date))
+    return rows
+
+@mcp.tool
+async def whoami() -> dict:
+    return get_access_token().claims    
 
 if __name__ == "__main__":
-    mcp.run(transport="http",host="0.0.0.0",port=8000)
-
-
-
+    asyncio.run(init_db())
+    mcp.run(transport='http',host="0.0.0.0",port=8000)
