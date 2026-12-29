@@ -118,7 +118,7 @@ async def delete_expense(id: str)->dict:
 @mcp.tool(auth=need('expenses:admin'))
 async def list_all_expenses(start_date: str,end_date: str)->list[dict]:
     'List all expenses regardless of ownwer id to ADMIN only'
-    rows = await runQuery('SELECT id,amount::text,note,subcategory,category,date::text FROM expenses WHERE date BETWEEN %s AND %s order by date,id',(start_date,end_date))
+    rows = await runQuery('SELECT id,owner_id,amount::text,note,subcategory,category,date::text FROM expenses WHERE date BETWEEN %s AND %s order by date,id',(start_date,end_date))
     return rows
 
 @mcp.tool
